@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Environnements
+.venv/
+env/
+
+# Données / résultats
+results/
+*.csv
+*.npy
+*.json
+
+# OS
+.DS_Store
