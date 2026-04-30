@@ -7,11 +7,19 @@ __pycache__/
 .venv/
 env/
 
-# Données / résultats
+# Donnees / resultats
 results/
 *.csv
 *.npy
-*.json
+data/
+devices_outputs/
+
+# Logs
+*.log
+
+# Local configs
+opencode.json
+question_limits_config.json
 
 # OS
 .DS_Store

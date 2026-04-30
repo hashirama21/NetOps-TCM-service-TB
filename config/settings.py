@@ -32,7 +32,7 @@ class Settings(BaseSettings):
 
     # ── Server télécom (server.py) ──
     server_url: str = Field(
-        default="http://localhost:7861",
+        default="http://localhost:7860",
         description="URL du Agent Tool Server (server.py)",
     )
     server_timeout: float = Field(

@@ -44,13 +44,13 @@ class TrackBPipeline:
     Pipeline complet Track B.
 
     Usage :
-        pipeline = TrackBPipeline(server_url="http://localhost:7861")
+        pipeline = TrackBPipeline(server_url="http://localhost:7860")
         answers = pipeline.run_all("data/test.json")
     """
 
     def __init__(
         self,
-        server_url:   str = "http://localhost:7861",
+        server_url:   str = "http://localhost:7860",
         server_token: str = "",
         llm_base_url: str = "https://ldbxpqcdcjzxl2-8000.proxy.runpod.net/v1",
 

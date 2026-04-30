@@ -18,6 +18,7 @@ Utilisé par :
 
 from __future__ import annotations
 
+import ipaddress
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from enum import Enum
@@ -124,11 +125,11 @@ class Link:
 
 @dataclass
 class RouteEntry:
-    """Une entrée de table de routage."""
-    destination: str        # "192.168.1.0/24"
-    next_hop:    str        # IP du next hop
+    """Une entree de table de routage."""
+    destination: str
+    next_hop:    str | None = None
     interface:   str | None = None
-    protocol:    str = "static"    # "ospf", "bgp", "static", "direct"
+    protocol:    str = "static"
     metric:      int = 0
 
 
@@ -222,7 +223,7 @@ class NetworkGraph:
             # Trouver le port local
             local_port = link.src_port if link.src_device == device else link.dst_port
             iface = node.get_interface(local_port)
-            if iface is None or iface.is_up:
+            if iface is None or iface.state == InterfaceState.UNKNOWN or iface.is_up:
                 result.append(link)
         return result
 
@@ -232,9 +233,8 @@ class NetworkGraph:
     def get_next_hop(self, device: str, destination_ip: str) -> str | None:
         """
         Trouve le next hop pour atteindre une IP depuis un device.
-        Longest prefix match simplifié.
+        Longest prefix match simplifie.
         """
-        import ipaddress
         try:
             dest = ipaddress.ip_address(destination_ip)
         except ValueError:
@@ -256,19 +256,54 @@ class NetworkGraph:
 
     def get_neighbor_for_ip(self, device: str, ip: str) -> str | None:
         """
-        Retourne le device voisin qui possède une interface avec cette IP.
-        Utilisé pour transformer next_hop IP → nom de device.
+        Retourne le device voisin qui possede une interface avec cette IP.
+        Utilise pour transformer next_hop IP -> nom de device.
         """
+        # 1. Cherche exact match sur toutes les interfaces
         for node in self._nodes.values():
             if node.name == device:
                 continue
             for iface in node.interfaces.values():
                 if iface.ip_address == ip:
                     return node.name
-        # Cherche aussi dans l'ARP
-        for neighbor in self.neighbors(device):
-            if ip in self._arp.get(device, {}):
-                return neighbor
+
+        # 2. Trouve l'interface locale dont le subnet contient cette IP
+        #    puis retourne le voisin LLDP sur cette interface
+        local_node = self._nodes.get(device)
+        if local_node:
+            matching_port = None
+            for iface in local_node.interfaces.values():
+                if iface.ip_address and iface.prefix_len:
+                    try:
+                        net = ipaddress.ip_network(
+                            f"{iface.ip_address}/{iface.prefix_len}", strict=False
+                        )
+                        if ipaddress.ip_address(ip) in net:
+                            matching_port = iface.name
+                            break
+                    except ValueError:
+                        continue
+
+            if matching_port:
+                for link in self._links:
+                    if link.involves(device):
+                        local_port = link.src_port if link.src_device == device else link.dst_port
+                        remote_port = link.dst_port if link.src_device == device else link.src_port
+                        neighbor = link.dst_device if link.src_device == device else link.src_device
+                        if matching_port == local_port or local_port.endswith(matching_port) or matching_port.endswith(local_port):
+                            return neighbor
+
+        # 3. Cherche dans la table ARP du device : IP -> port -> voisin
+        arp_table = self._arp.get(device, {})
+        if ip in arp_table:
+            arp_port = arp_table[ip]
+            for neighbor in self.neighbors(device):
+                for link in self._links:
+                    if link.involves(device) and link.involves(neighbor):
+                        local_port = link.src_port if link.src_device == device else link.dst_port
+                        remote_port = link.dst_port if link.src_device == device else link.src_port
+                        if arp_port == local_port or arp_port in remote_port or remote_port in arp_port:
+                            return neighbor
         return None
 
     #  Algorithmes de graphe 

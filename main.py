@@ -1,65 +1,63 @@
 """
 main.py
 -------
-Point d'entrée unique du projet.
+Point d'entree unique du projet.
 
 Requis par Phase 3 : le zip final doit contenir main.py qui lit test.json
-et produit results/result.csv + les traces associées.
+et produit results/result.csv + les traces associees.
 
 Usage :
-    python main.py                          # Phase 1/2 : test.json par défaut
+    python main.py                          # Phase 1/2 : test.json par defaut
+    python main.py --track B                # Track B uniquement
     python main.py --split train            # Pour tester sur le train set
-    python main.py --max-samples 10         # Debug sur 10 scénarios
+    python main.py --max-samples 10         # Debug sur 10 scenarios
     python main.py --server-url http://...  # Serveur distant
 
 Variables d'environnement (ou .env) :
     SERVER_URL      URL du Agent Tool Server
     LLM_BASE_URL    URL de l'API LLM (vLLM local)
-    API_KEY         Clé d'auth
-    LOG_JSON        true/false (défaut: true)
+    API_KEY         Cle d'auth
+    LOG_JSON        true/false (defaut: true)
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import random
 import sys
 from pathlib import Path
 
-from config.settings import settings
-random.seed(settings.seed)
-
-from agent.pipeline import Pipeline
+from config.settings import settings, ROOT_DIR
 from agent.pipeline_trackb import TrackBPipeline
 from utils.csv_writer import CsvWriter
 from utils.logger import get_logger
+from utils.timer import QuestionTimer
 
 logger = get_logger(__name__)
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Telco Troubleshooting Agent — Track A",
+        description="Telco Troubleshooting Agent — Track B",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
         "--track",
-        default="A",
+        default="B",
         choices=["A", "B", "both"],
-        help="Track à exécuter (A, B, ou both)",
+        help="Track a executer (A, B, ou both)",
     )
     parser.add_argument(
         "--split",
         default=settings.data_split,
         choices=["test", "train"],
-        help="Fichier de données à utiliser",
+        help="Fichier de donnees a utiliser",
     )
     parser.add_argument(
         "--max-samples",
         type=int,
         default=None,
-        help="Limite le nombre de scénarios (debug)",
+        help="Limite le nombre de scenarios (debug)",
     )
     parser.add_argument(
         "--server-url",
@@ -72,28 +70,55 @@ def parse_args() -> argparse.Namespace:
         help="URL de l'API LLM compatible OpenAI",
     )
     parser.add_argument(
+        "--tb-test-json",
+        type=Path,
+        default=None,
+        help="Chemin explicite vers le test.json Track B",
+    )
+    parser.add_argument(
         "--no-json-logs",
         action="store_true",
-        help="Logs texte lisibles (désactive JSON)",
+        help="Logs texte lisibles (desactive JSON)",
     )
     return parser.parse_args()
 
 
-async def main() -> int:
+def find_trackb_test_json(explicit: Path | None = None) -> Path | None:
+    """Cherche le fichier test.json Track B."""
+    if explicit and explicit.exists():
+        return explicit
+
+    search_paths = [
+        settings.data_dir / f"{settings.data_split}.json",
+        ROOT_DIR / "data" / "phase_1" / f"{settings.data_split}.json",
+    ]
+
+    for p in search_paths:
+        if p.exists():
+            return p
+
+    fallback = Path("data/phase_1") / f"{settings.data_split}.json"
+    if fallback.exists():
+        return fallback
+
+    return None
+
+
+def main() -> int:
     """
-    Point d'entrée principal.
-    Retourne 0 si succès, 1 si erreur critique.
+    Point d'entree principal.
+    Retourne 0 si succes, 1 si erreur critique.
     """
     args = parse_args()
 
-    # Appliquer les overrides CLI sur le settings singleton
-    settings.data_split  = args.split
-    settings.server_url  = args.server_url
+    random.seed(settings.seed)
+
+    settings.data_split   = args.split
+    settings.server_url   = args.server_url
     settings.llm_base_url = args.llm_url
     if args.no_json_logs:
         settings.log_json = False
 
-    # Créer le répertoire results/ si absent
     settings.result_csv_path.parent.mkdir(parents=True, exist_ok=True)
     settings.traces_dir.mkdir(parents=True, exist_ok=True)
 
@@ -108,55 +133,75 @@ async def main() -> int:
         },
     )
 
-  
-    if not settings.test_json_path.exists():
-        logger.error(f"Fichier introuvable: {settings.test_json_path}")
+    trackb_test = find_trackb_test_json(args.tb_test_json)
+    if trackb_test is None:
+        logger.error("Fichier test.json introuvable")
         return 1
 
-    # Track B — pipeline séparé, résultats mis en cache pour le CSV
+    logger.info(
+        "using test.json",
+        extra={"path": str(trackb_test)},
+    )
+
     trackb_answers: dict[str, str] = {}
-    if getattr(args, 'track', 'A') in ('B', 'both'):
-        import os
-        tb_test = Path(settings.test_json_path).parent.parent / "Track B" / "data" / "phase_1" / "test.json"
-        if tb_test.exists():
-            tb_pipeline = TrackBPipeline(server_url=settings.server_url)
-            tb_results  = tb_pipeline.run_all(tb_test, max_samples=args.max_samples)
-            trackb_answers = {r["scenario_id"]: r["answer"] for r in tb_results}
-            logger.info("track_b done", extra={"answered": len(trackb_answers)})
+    elapsed_times: list[float] = []
 
-    pipeline = Pipeline()
-
-    try:
-        answers = await pipeline.run_all(
-            test_path=settings.test_json_path,
-            max_samples=args.max_samples,
+    if args.track in ('B', 'both'):
+        tb_pipeline = TrackBPipeline(
+            server_url=settings.server_url,
+            llm_base_url=settings.llm_base_url,
+            llm_model=settings.llm_model,
         )
-    except KeyboardInterrupt:
-        logger.warning("interruption clavier — écriture partielle du CSV")
-        return 1
-    except Exception as exc:
-        logger.error(f"pipeline error critique: {exc}", exc_info=True)
-        return 1
+        try:
+            with QuestionTimer(
+                budget=settings.question_budget_seconds,
+                on_budget_exceeded=lambda t: logger.warning(
+                    "budget exceeded", extra={"elapsed_s": round(t, 1)}
+                ),
+            ) as timer:
+                tb_results = tb_pipeline.run_all(
+                    trackb_test, max_samples=args.max_samples
+                )
+                trackb_answers = {
+                    r["scenario_id"]: r["answer"] for r in tb_results
+                }
+                elapsed_times = [
+                    r.get("elapsed_s", 0) for r in tb_results
+                ]
+                logger.info(
+                    "track_b done",
+                    extra={
+                        "answered": len(trackb_answers),
+                        "total_elapsed_s": round(timer.elapsed(), 1),
+                    },
+                )
+        except KeyboardInterrupt:
+            logger.warning("interruption clavier — ecriture partielle du CSV")
+        except Exception as exc:
+            logger.error(
+                "track_b pipeline error: %s", exc, exc_info=True
+            )
+        finally:
+            tb_pipeline.close()
+
+    if not trackb_answers and args.track != 'A':
+        logger.warning("aucune reponse Track B produite")
 
     with CsvWriter() as writer:
-        writer.write_all(answers)
-        summary = writer.summary(answers)
+        writer.write_track_b_answers(trackb_answers)
+        summary = writer.summary(trackb_answers, elapsed_times)
 
     logger.info("run complete", extra=summary)
 
-    # Affichage console lisible
     print(f"\n{'='*50}")
-    print(f"  Résultats écrits dans : {settings.result_csv_path}")
+    print(f"  Resultats ecrits dans : {settings.result_csv_path}")
     print(f"  Total   : {summary.get('total', 0)}")
-    print(f"  Succès  : {summary.get('success', 0)}")
+    print(f"  Succes  : {summary.get('success', 0)}")
     print(f"  Erreurs : {summary.get('errors', 0)}")
-    print(f"  Rule engine : {summary.get('rule_engine', 0)} questions")
-    print(f"  LLM         : {summary.get('llm', 0)} questions")
-    print(f"  Temps moyen : {summary.get('avg_elapsed_s', 0)}s/question")
-    print(f"  Temps max   : {summary.get('max_elapsed_s', 0)}s")
     print(f"{'='*50}\n")
 
     return 0
 
+
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(main())

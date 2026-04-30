@@ -58,9 +58,9 @@ class QuestionTimer:
 
     # Seuils Phase 3 (en secondes)
     DISCOUNT_TABLE = [
-        (300, 1.0),    # < 5 min  → 100%
-        (600, 0.8),    # < 10 min → 80%
-        (900, 0.6),    # < 15 min → 60%
+        (300, 1.0),    # <= 5 min  → 100%
+        (600, 0.8),    # <= 10 min → 80%
+        (900, 0.6),    # <= 15 min → 60%
     ]
 
     def __init__(
@@ -98,7 +98,9 @@ class QuestionTimer:
 
 
     def elapsed(self) -> float:
-        """Secondes écoulées depuis le démarrage."""
+        """Secondes ecoulees depuis le demarrage."""
+        if self._start == 0.0:
+            return 0.0
         return time.monotonic() - self._start
 
     def remaining(self) -> float:

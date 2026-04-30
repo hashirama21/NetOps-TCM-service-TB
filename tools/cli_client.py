@@ -77,7 +77,7 @@ class CLIClient:
     Client CLI séquentiel pour le server.py Track B.
 
     Usage :
-        client = CLIClient(base_url="http://localhost:7861", token="Bearer xxx")
+        client = CLIClient(base_url="http://localhost:7860", token="Bearer xxx")
         resp = client.execute("Beta-Node-01", "display lldp neighbor brief", q_num=1)
         vendor = resp.get_vendor()   # Vendor.HUAWEI
         output = resp.result         # Sortie CLI brute
@@ -85,7 +85,7 @@ class CLIClient:
 
     def __init__(
         self,
-        base_url:        str = "http://localhost:7861",
+        base_url:        str = "http://localhost:7860",
         token:           str = "",
         timeout:         float = 30.0,
         max_retries:     int   = 2,

@@ -22,7 +22,6 @@ from dataclasses import dataclass, field
 class CacheStats:
     hits:   int = 0
     misses: int = 0
-    errors: int = 0     # Réponses erreur mises en cache (non retenté)
 
     @property
     def total(self) -> int:

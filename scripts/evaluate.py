@@ -37,7 +37,7 @@ from agent.steps.tb_s1_parser import QuestionParser
 
 def evaluate_trackb(
     test_path:   Path,
-    server_url:  str = "http://localhost:7861",
+    server_url:  str = "http://localhost:7860",
     llm_url:     str = "http://localhost:8000/v1",
     max_samples: int | None = None,
 ) -> dict:
@@ -137,7 +137,7 @@ if __name__ == "__main__":
         "--test-json", type=Path,
         default=ROOT / "data" / "phase_1" / "test.json",
     )
-    parser.add_argument("--server-url", type=str, default="http://localhost:7861")
+    parser.add_argument("--server-url", type=str, default="http://localhost:7860")
     parser.add_argument("--llm-url", type=str, default="http://localhost:8000/v1")
     parser.add_argument("--max-samples", type=int, default=None)
     args = parser.parse_args()

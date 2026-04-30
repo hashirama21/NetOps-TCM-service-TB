@@ -24,8 +24,12 @@ Formats attendus selon le type de question :
 from __future__ import annotations
 
 import re
+
 from agent.steps.tb_s1_parser import ParsedQuestion, TaskType
 from knowledge.fault_catalog import RoutingFaultType, PortFaultType
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 # Toutes les raisons de panne valides

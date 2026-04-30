@@ -108,17 +108,17 @@ COMMANDS: dict[CLIAction, dict[Vendor, str]] = {
     CLIAction.LLDP_NEIGHBORS: {
         Vendor.HUAWEI: "display lldp neighbor brief",
         Vendor.CISCO:  "show lldp neighbors",
-        Vendor.H3C:    "display lldp neighbor-information",
+        Vendor.H3C:    "display lldp neighbor-list",
     },
     CLIAction.INTERFACE_BRIEF: {
         Vendor.HUAWEI: "display interface brief",
-        Vendor.CISCO:  "show interface brief",
+        Vendor.CISCO:  "show ip int brief",
         Vendor.H3C:    "display interface brief",
     },
     CLIAction.INTERFACE_DESC: {
         Vendor.HUAWEI: "display interface description",
         Vendor.CISCO:  "show interface description",
-        Vendor.H3C:    None,   # Non supporté
+        Vendor.H3C:    "display interface description",
     },
     CLIAction.IP_INTERFACE_BRIEF: {
         Vendor.HUAWEI: "display ip interface brief",
@@ -134,7 +134,7 @@ COMMANDS: dict[CLIAction, dict[Vendor, str]] = {
     # ── Layer 2 
     CLIAction.VLAN_STATUS: {
         Vendor.HUAWEI: "display vlan",
-        Vendor.CISCO:  "show vlan",
+        Vendor.CISCO:  "show vlan brief",
         Vendor.H3C:    "display vlan",
     },
     CLIAction.MAC_TABLE: {
@@ -144,13 +144,13 @@ COMMANDS: dict[CLIAction, dict[Vendor, str]] = {
     },
     CLIAction.STP_BRIEF: {
         Vendor.HUAWEI: "display stp brief",
-        Vendor.CISCO:  "show spanning-tree summary",
+        Vendor.CISCO:  "show spanning-tree brief",
         Vendor.H3C:    "display stp brief",
     },
 
     # ── ARP / L3 
     CLIAction.ARP_TABLE: {
-        Vendor.HUAWEI: "display arp all",
+        Vendor.HUAWEI: "display arp",
         Vendor.CISCO:  "show ip arp",
         Vendor.H3C:    "display arp all",
     },
@@ -227,7 +227,7 @@ COMMANDS: dict[CLIAction, dict[Vendor, str]] = {
     CLIAction.BFD_SESSIONS: {
         Vendor.HUAWEI: "display bfd session all",
         Vendor.CISCO:  "show bfd neighbors",
-        Vendor.H3C:    "display bfd session",
+        Vendor.H3C:    None,
     },
 
     #  DHCP
