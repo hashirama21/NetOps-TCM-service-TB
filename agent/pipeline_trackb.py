@@ -1,7 +1,7 @@
 """
 trackb/agent/pipeline_py
 ---------------------------------
-Pipeline Track B — orchestre les 6 étapes.
+Pipeline Track B — orchestre les 6 etapes.
 
 Flow complet :
   test.json  →  S1 Parser  →  S2 Collector  →  S3 State Builder
@@ -9,11 +9,11 @@ Flow complet :
              →  result.csv (colonne Track B)
 
 Principes :
-  - Une question qui échoue n'arrête pas les autres
-  - Budget temps respecté (QuestionTimer réutilisé de Track A)
-  - Cache réinitialisé entre chaque question
+  - Une question qui echoue n'arrete pas les autres
+  - Budget temps respecte (QuestionTimer reutilise de Track A)
+  - Cache reinitialise entre chaque question
   - Vendor map persistant sur toute la session
-  - LLM utilisé uniquement pour FAULT quand nécessaire
+  - LLM utilise uniquement pour FAULT quand necessaire
 """
 
 from __future__ import annotations
@@ -31,8 +31,12 @@ from agent.steps.tb_s4b_path_solver import PathSolver
 from agent.steps.tb_s4c_fault_solver import FaultSolver
 from agent.steps.tb_s5_validator import TrackBValidator
 from agent.llm_reasoner_b import LLMReasonerB
+from knowledge.vendor_map import DEVICE_VENDOR_MAP as KNOWN_VENDOR_MAP
 from tools.cli_cache import CLICache
 from tools.cli_client import CLIClient
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 class TrackBPipeline:
@@ -40,18 +44,18 @@ class TrackBPipeline:
     Pipeline complet Track B.
 
     Usage :
-        pipeline = TrackBPipeline(server_url="http://localhost:7860")
+        pipeline = TrackBPipeline(server_url="http://localhost:7861")
         answers = pipeline.run_all("data/test.json")
     """
 
     def __init__(
         self,
-        server_url:   str = "http://localhost:7860",
+        server_url:   str = "http://localhost:7861",
         server_token: str = "",
-        llm_base_url: str = "http://localhost:8000/v1",
-        llm_api_key:  str = "dummy",
-        llm_model:    str = "qwen3-235b-a22b",
-        max_calls_per_question: int = 20,
+        llm_base_url: str = "https://ldbxpqcdcjzxl2-8000.proxy.runpod.net/v1",
+
+        llm_model:    str = "Qwen/Qwen3.5-35B-A3B-GPTQ-Int4",
+        max_calls_per_question: int = 30,
         llm_reasoner=None,
     ):
         self._client = CLIClient(
@@ -62,16 +66,14 @@ class TrackBPipeline:
         self._cache   = CLICache()
         self._max_calls = max_calls_per_question
 
-        # LLM reasoner — instancié automatiquement si non fourni
         if llm_reasoner is None:
             _reasoner_b = LLMReasonerB(
                 base_url=llm_base_url,
-                api_key=llm_api_key,
+                api_key="dummy",
                 model=llm_model,
             )
             llm_reasoner = _reasoner_b.as_callable()
 
-        # Étapes
         self._parser       = QuestionParser()
         self._builder      = NetworkStateBuilder()
         self._topo_solver  = TopoSolver()
@@ -88,11 +90,18 @@ class TrackBPipeline:
         Traite toutes les questions du test.json.
 
         Returns:
-            Liste de dicts {"scenario_id": ..., "answer": ...}
+            Liste de dicts {"scenario_id": ..., "answer": ..., "elapsed_s": ...}
         """
         test_path = Path(test_path)
-        with open(test_path, encoding="utf-8") as f:
-            scenarios = json.load(f)
+        try:
+            with open(test_path, encoding="utf-8") as f:
+                scenarios = json.load(f)
+        except FileNotFoundError:
+            logger.error("test.json not found: %s", test_path)
+            return []
+        except json.JSONDecodeError as exc:
+            logger.error("Invalid JSON in test.json: %s", exc)
+            return []
 
         if max_samples:
             scenarios = scenarios[:max_samples]
@@ -106,6 +115,7 @@ class TrackBPipeline:
             try:
                 answer = self.run_one(scenario, q_num=q_num)
             except Exception as e:
+                logger.error("Failed to process scenario %s: %s", sid, e, exc_info=True)
                 answer = ""
 
             elapsed = round(time.time() - t0, 1)
@@ -115,7 +125,6 @@ class TrackBPipeline:
                 "elapsed_s":   elapsed,
             })
 
-            # Reset cache entre questions (vendor map conservé)
             self._cache.reset()
 
         return results
@@ -129,9 +138,8 @@ class TrackBPipeline:
         Traite une seule question.
 
         Returns:
-            Réponse formatée Track B ou "" si échec.
+            Reponse formatee Track B ou "" si echec.
         """
-
         parsed = self._parser.run(raw)
 
         if not parsed.seed_devices:
@@ -141,6 +149,7 @@ class TrackBPipeline:
             client=self._client,
             cache=self._cache,
             max_calls=self._max_calls,
+            vendor_map=KNOWN_VENDOR_MAP,
         )
         state = collector.run(parsed, q_num=q_num)
 
@@ -168,7 +177,6 @@ class TrackBPipeline:
         elif parsed.task_type == TaskType.FAULT:
             return self._fault_solver.run(graph, state, parsed)
         else:
-            # UNKNOWN : essayer PATH puis TOPO
             path_ans = self._path_solver.run(graph, parsed)
             if path_ans:
                 return path_ans

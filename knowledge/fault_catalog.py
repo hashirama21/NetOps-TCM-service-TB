@@ -12,6 +12,9 @@ Utilisé par :
 """
 
 from __future__ import annotations
+
+import ipaddress
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -34,13 +37,13 @@ class RoutingFaultType(str, Enum):
 
 
 class PortFaultType(str, Enum):
-    """7 types de pannes de port — texte exact requis dans la réponse."""
+    """7 types de pannes de port — texte exact requis dans la reponse."""
     SHUTDOWN                  = "shutdown"
     INTERFACE_IP_ERROR        = "interface IP error"
     TRAFFIC_CONGESTION        = "traffic congestion on port bandwidth"
     MAC_ADDRESS_ERROR         = "MAC address configuration error"
     VPN_CONFIG_MISSING        = "VPN configuration missing"
-    OSPF_PORT_CONFIG_ERROR    = "OSPF configuration error"
+    OSPF_PORT_CONFIG_ERROR    = "OSPF port configuration error"
     MTU_CONFIG_ERROR          = "MTU value configuration error"
 
 
@@ -117,12 +120,21 @@ class DeterministicFaultChecker:
         faults = []
         lines = interface_output.split('\n')
         for line in lines:
-            # Patterns Huawei : "GE1/0/1    down    down"
-            # Patterns Cisco  : "GigabitEthernet0/1    administratively down"
-            # Patterns H3C    : similaire Huawei
             line_lower = line.lower()
+            # Pattern 1: Cisco/H3C "administratively down"
             if 'admin' in line_lower and 'down' in line_lower:
-                # Extraire le nom du port
+                parts = line.split()
+                if parts:
+                    port = parts[0].strip()
+                    if '/' in port or 'eth' in port.lower():
+                        faults.append(PortFault(
+                            node=device_name,
+                            port=port,
+                            fault_type=PortFaultType.SHUTDOWN,
+                        ))
+            # Pattern 2: Huawei interface brief — "*down" in PHY column = administratively down
+            # Format: "GE1/0/0    *down    down    0%    0%    0    0"
+            elif re.search(r'^\s*\S+\s+\*down\b', line):
                 parts = line.split()
                 if parts:
                     port = parts[0].strip()
@@ -140,14 +152,29 @@ class DeterministicFaultChecker:
         destination_ip: str,
         routing_output: str,
     ) -> RoutingFault | None:
-        """Détecte l'absence d'une route vers une destination."""
-        # Si la destination n'apparaît pas dans la table de routage
-        # et qu'il n'y a pas de route par défaut → missing static route
-        if destination_ip in routing_output:
-            return None
-        # Vérifier la présence d'une route par défaut (0.0.0.0)
-        if "0.0.0.0" in routing_output or "default" in routing_output.lower():
-            return None
+        """Detecte l'absence d'une route vers une destination."""
+        # Parse toutes les destinations dans la table de routage
+        cidr_pattern = re.compile(r'\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2})\b')
+        found_routes = cidr_pattern.findall(routing_output)
+
+        # Verifier si la destination exacte ou un superset couvre l'IP
+        try:
+            dest = ipaddress.ip_address(destination_ip)
+            for route_cidr in found_routes:
+                try:
+                    net = ipaddress.ip_network(route_cidr, strict=False)
+                    if dest in net:
+                        return None
+                except ValueError:
+                    continue
+            # Route par defaut couvre tout
+            for route_cidr in found_routes:
+                if "0.0.0.0/0" in route_cidr:
+                    return None
+        except ValueError:
+            if destination_ip in routing_output or "default" in routing_output.lower():
+                return None
+
         return RoutingFault(
             node=device_name,
             destination=destination_ip,

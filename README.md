@@ -624,7 +624,7 @@ If server access issues occur, participants may deploy the Agent Tool Server loc
 2. Then, run `python server.py` to deploy the local server.
 3. An example agent workflow is provide in `agent/` folder.
 
-After local deployment, change the Agent's target URL to `http://localhost:7860/api/agent/execute`; no Token required.
+After local deployment, change the Agent's target URL to `http://localhost:7861/api/agent/execute`; no Token required.
 
 ---
 
@@ -665,7 +665,7 @@ The `agent/` directory provides a ready-to-use agent solution based on **OpenCla
 
 1. **Clone and install OpenClaw** from its open-source repository, and ensure it runs locally (refer to the OpenClaw official documentation for installation steps).
 2. **Python 3.8+** and **Node.js** installed.
-3. **Agent Tool Server** running locally at `http://127.0.0.1:7860` (or the remote server with a valid Token).
+ 3. **Agent Tool Server** running locally at `http://127.0.0.1:7861` (or the remote server with a valid Token).
 
 ### Directory Structure
 

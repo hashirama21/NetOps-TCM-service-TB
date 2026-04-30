@@ -51,17 +51,28 @@ _RETRYABLE    = (APITimeoutError, APIError)  # transient errors worth retrying
 def _load_all_skills() -> dict[str, str]:
     """
     Scan SKILLS_DIR and read every .md file into memory at module import time.
+    Also scans subdirectories for SKILL.md files.
     All subsequent access is a pure dict lookup — zero I/O during inference.
     """
     if not SKILLS_DIR.exists():
         log.warning("Skills directory not found: %s", SKILLS_DIR)
         return {}
     cache: dict[str, str] = {}
+    # Root level .md files
     for path in sorted(SKILLS_DIR.glob("*.md")):
         try:
             cache[path.name] = path.read_text(encoding="utf-8")
         except OSError as exc:
             log.warning("Cannot read skill file %s: %s", path.name, exc)
+    # Subdirectory SKILL.md files
+    for subdir in sorted(SKILLS_DIR.iterdir()):
+        if subdir.is_dir():
+            skill_file = subdir / "SKILL.md"
+            if skill_file.exists():
+                try:
+                    cache[f"{subdir.name}/SKILL.md"] = skill_file.read_text(encoding="utf-8")
+                except OSError as exc:
+                    log.warning("Cannot read skill file %s: %s", skill_file.name, exc)
     log.debug("Loaded %d skill files: %s", len(cache), sorted(cache))
     return cache
 
@@ -155,28 +166,28 @@ class LLMReasonerB:
     LLM Reasoner for Track B — injects skill .md files into every LLM prompt.
 
     Interface for FaultSolver:
-        reasoner = LLMReasonerB(base_url="http://localhost:8000/v1")
+        reasoner = LLMReasonerB(base_url="https://ldbxpqcdcjzxl2-8000.proxy.runpod.net/v1")
         llm_fn   = reasoner.as_callable()   # Callable[[str, str], str]
         solver   = FaultSolver(llm_reasoner=llm_fn)
     """
 
     def __init__(
         self,
-        base_url:    str   = "http://localhost:8000/v1",
+        base_url:    str   = "https://ldbxpqcdcjzxl2-8000.proxy.runpod.net/v1",
         api_key:     str   = "dummy",
-        model:       str   = "qwen3-235b-a22b",
+        model:       str   = "Qwen/Qwen3.5-35B-A3B-GPTQ-Int4",
         max_tokens:  int   = 512,
         temperature: float = 0.1,
         timeout:     float = 120.0,
+        verify_tls:  bool  = False,
     ) -> None:
         self._model       = model
         self._max_tokens  = max_tokens
         self._temperature = temperature
-        # verify=False: local LLM server has no signed TLS certificate
         self._client = OpenAI(
             base_url=base_url,
             api_key=api_key,
-            http_client=httpx.Client(verify=False, timeout=timeout),
+            http_client=httpx.Client(verify=verify_tls, timeout=timeout),
         )
 
     def analyze_fault(self, network_state: str, question: str) -> str:
@@ -234,7 +245,13 @@ class LLMReasonerB:
                     max_tokens=self._max_tokens,
                     temperature=self._temperature,
                 )
-                return (getattr(resp.choices[0].message, "content", "") or "").strip()
+                raw = (getattr(resp.choices[0].message, "content", "") or "").strip()
+                # Qwen3.5 reasoning models output thinking process then final answer
+                # Extract the final answer after the closing tag
+                tag = "</think>"
+                if tag in raw:
+                    return raw.split(tag)[-1].strip()
+                return raw
 
             except RateLimitError:
                 log.warning("LLM rate limit reached — aborting")

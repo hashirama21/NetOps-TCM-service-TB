@@ -77,7 +77,7 @@ class ParsedQuestion:
 # Nom de device : commence par majuscule, contient tiret + chiffre
 # Ex: Beta-Axis-01, Alpha-Center-02, Gamma-Portal-01
 DEVICE_PATTERN = re.compile(
-    r'\b([A-Z][a-z]+(?:-[A-Za-z0-9]+){1,4})\b'
+    r'\b([A-Z][a-z]+(?:-[A-Za-z]+)+-\d+)\b'
 )
 
 # Adresse IPv4
@@ -97,12 +97,18 @@ CIDR_PATTERN = re.compile(
 
 # Mots-clés de type de tâche
 _TOPO_KEYWORDS  = frozenset([
-    "restore", "supplement", "deleted", "topology", "links",
-    "connected to", "physical connection", "lldp",
+    "supplement the link", "supplement the link information",
+    "link planning data", "planning data of",
+    "link connections", "link status of",
+    "to be restored", "restore the link",
+    "needs to be restored", "link status of this node",
+    "physical connection", "lldp neighbor",
 ])
 _PATH_KEYWORDS  = frozenset([
     "path from", "route from", "reach", "forwarding path",
-    "packet path", "hop", "passes through",
+    "packet path", "hop", "passes through", "service path",
+    "provide the path", "find the path", "packet forwarding",
+    "addressing",
 ])
 _FAULT_KEYWORDS = frozenset([
     "fault", "cannot access", "failed", "problem", "issue",
@@ -249,17 +255,51 @@ class QuestionParser:
         ips:     list[str],
     ) -> None:
         """Extrait les informations pour une question PATH."""
-        # Source = premier device mentionné
-        if devices:
+        text_lower = text.lower()
+
+        # Priorite 1 : detecter "addressed from X" ou "from X in ... zone"
+        # Q9: "Delta-Node-03 ... addressed from Beta-Node-03"
+        # Q16: "Delta-Node-04 ... addressed from Beta-Aegis-02"
+        from_match = re.search(
+            r'addressed\s+from\s+([A-Z][a-z]+-\w+-\d+)',
+            text, re.IGNORECASE
+        )
+        if from_match:
+            parsed.seed_devices = [from_match.group(1)]
+            parsed.source_device = from_match.group(1)
+
+        # Priorite 2 : "X is trying to reach Y"
+        if not parsed.seed_devices:
+            reach_match = re.search(
+                r'([A-Z][a-z]+-\w+-\d+)\s+is\s+(?:trying\s+to\s+)?reach(?:ing)?\s+(?:\S+\s+)?(?:of\s+)?([A-Z][a-z]+-\w+-\d+)',
+                text, re.IGNORECASE
+            )
+            if reach_match:
+                parsed.seed_devices = [reach_match.group(1)]
+                parsed.source_device = reach_match.group(1)
+                parsed.target_device = reach_match.group(2)
+
+        # Priorite 3 : "X addressing Y" ou "X addresses Y"
+        if not parsed.seed_devices and len(devices) >= 2:
+            addr_match = re.search(
+                r'([A-Z][a-z]+-\w+-\d+)\s+(?:addressing|addresses)\s+(?:\S+\s+)?(?:of\s+)?(?:the\s+)?(?:GE\d+/\d+/\d+\s+of\s+)?([A-Z][a-z]+-\w+-\d+)',
+                text, re.IGNORECASE
+            )
+            if addr_match:
+                parsed.seed_devices = [addr_match.group(1)]
+                parsed.source_device = addr_match.group(1)
+                parsed.target_device = addr_match.group(2)
+
+        # Fallback : premier device = source
+        if not parsed.seed_devices and devices:
             parsed.seed_devices = [devices[0]]
             parsed.source_device = devices[0]
 
         # Destination IP
         if ips:
-            # Filtrer les IPs qui sont des masques ou loopback
             dest_ips = [ip for ip in ips if not ip.startswith("255.")]
             if dest_ips:
-                parsed.destination_ip = dest_ips[-1]  # Dernière IP = destination
+                parsed.destination_ip = dest_ips[-1]
 
         # Nœuds intermédiaires requis ("passes through", "via")
         via_match = re.findall(
@@ -268,9 +308,32 @@ class QuestionParser:
         )
         parsed.via_devices = via_match
 
-        # Devices non-seeds (destination ou intermédiaires)
-        if len(devices) > 1:
-            parsed.target_device = devices[-1]
+        # Target device si pas encore defini
+        if not parsed.target_device:
+            # Pattern : "to GE1/0/2 of Alpha-Center-02" ou "reach GE1/0/2 of ..."
+            target_match = re.search(
+                r'(?:to|reach(?:ing)?)\s+(?:the\s+)?(?:GE\d+/\d+/\d+|FE\d+/\d+/\d+|Ethernet[\d/]+|loopback[\d/]+|GE\d+/\d+)\s+of\s+([A-Z][a-z]+-\w+-\d+)',
+                text, re.IGNORECASE
+            )
+            if not target_match:
+                target_match = re.search(
+                    r'addressing\s+(?:(?:the\s+)?(?:GE\d+/\d+/\d+|FE\d+/\d+/\d+)\s+of\s+)?([A-Z][a-z]+-\w+-\d+)',
+                    text, re.IGNORECASE
+                )
+            if not target_match:
+                target_match = re.search(
+                    r'(?:path\s+to|address\s+)([A-Z][a-z]+-\w+-\d+)',
+                    text, re.IGNORECASE
+                )
+            if target_match:
+                parsed.target_device = target_match.group(1)
+            elif len(devices) > 1:
+                # Fallback : dernier device mentionné (sauf si c'est le source)
+                source = parsed.seed_devices[0] if parsed.seed_devices else None
+                for d in reversed(devices):
+                    if d != source:
+                        parsed.target_device = d
+                        break
 
     def _parse_fault(
         self,

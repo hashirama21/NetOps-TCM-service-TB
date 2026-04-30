@@ -21,7 +21,6 @@ Stratégie à 3 niveaux :
 
 from __future__ import annotations
 
-import logging
 from typing import Callable
 
 from agent.steps.tb_s1_parser import ParsedQuestion
@@ -31,8 +30,9 @@ from knowledge.fault_catalog import (
     PortFault, PortFaultType, RoutingFault, RoutingFaultType,
 )
 from knowledge.network_graph import InterfaceState, NetworkGraph
+from utils.logger import get_logger
 
-log = logging.getLogger(__name__)
+log = get_logger(__name__)
 
 
 class FaultSolver:
@@ -114,18 +114,17 @@ class FaultSolver:
             if node:
                 for cmd, output in outputs.items():
                     if "ospf" in cmd.lower():
-                        # Récupérer les IPs des voisins attendus depuis le graphe
-                        expected_peers = [
-                            iface.ip_address
-                            for n in graph.all_nodes()
-                            if n != device
-                            for iface in (graph.get_node(n).interfaces.values()
-                                         if graph.get_node(n) else [])
-                            if iface.ip_address
-                        ]
-                        if expected_peers:
+                        # Récupérer les IPs des voisins DIRECTS (via LLDP) uniquement
+                        neighbor_ips = []
+                        for neighbor_name in graph.neighbors(device):
+                            neighbor_node = graph.get_node(neighbor_name)
+                            if neighbor_node:
+                                for iface in neighbor_node.interfaces.values():
+                                    if iface.ip_address:
+                                        neighbor_ips.append(iface.ip_address)
+                        if neighbor_ips:
                             faults = self._checker.check_ospf_neighbor_down(
-                                device, output, expected_peers[:3]
+                                device, output, neighbor_ips[:5]
                             )
                             for f in faults:
                                 result.add_routing(f)
@@ -172,9 +171,35 @@ class FaultSolver:
 
     @staticmethod
     def _clean_llm_output(raw: str) -> str:
-        """Keep only well-formed fault lines (exactly 2 semicolons = 3 fields)."""
-        return "\n".join(
-            line.strip()
-            for line in raw.strip().split("\n")
-            if line.strip().count(";") == 2
+        """Keep only well-formed fault lines from LLM output.
+
+        Handles LLM thinking process by extracting fault lines that match:
+        node;port-or-destination;fault-reason
+        where node is a device name (e.g., Hermes-Prime-01) and port contains / or Vlanif.
+        """
+        import re
+        # Pattern: device-name;something;fault-reason
+        # Device names: Xxx-Yyy-Zzz-NN (capitalized, with hyphens and numbers)
+        fault_pattern = re.compile(
+            r'([A-Z][a-zA-Z]+-[A-Za-z]+-\d+);'  # device name
+            r'([^;]+);'                            # port or destination
+            r'([^;\n]+)'                           # fault reason
         )
+
+        faults = []
+        seen = set()
+        for match in fault_pattern.finditer(raw):
+            device = match.group(1).strip()
+            port_or_dest = match.group(2).strip()
+            reason = match.group(3).strip()
+
+            # Clean up markdown artifacts (backticks, periods, asterisks)
+            port_or_dest = re.sub(r'[`*.\s]+$', '', port_or_dest).strip()
+            reason = re.sub(r'[`*.\s]+$', '', reason).strip()
+
+            key = (device, port_or_dest, reason)
+            if key not in seen and port_or_dest and reason:
+                seen.add(key)
+                faults.append(f"{device};{port_or_dest};{reason}")
+
+        return "\n".join(faults)

@@ -23,6 +23,9 @@ from dataclasses import dataclass
 import httpx
 
 from knowledge.ip_commands import Vendor
+from utils.logger import get_logger
+
+log = get_logger(__name__)
 
 
 #  Types 
@@ -50,6 +53,10 @@ class CLIResponse:
     def is_device_not_found(self) -> bool:
         return self.status == "error" and "not found" in self.result.lower()
 
+    @property
+    def is_permission_error(self) -> bool:
+        return "no permission" in self.result.lower() or "permission denied" in self.result.lower()
+
     def get_vendor(self) -> Vendor | None:
         try:
             return Vendor.from_str(self.vendor)
@@ -70,7 +77,7 @@ class CLIClient:
     Client CLI séquentiel pour le server.py Track B.
 
     Usage :
-        client = CLIClient(base_url="http://localhost:7860", token="Bearer xxx")
+        client = CLIClient(base_url="http://localhost:7861", token="Bearer xxx")
         resp = client.execute("Beta-Node-01", "display lldp neighbor brief", q_num=1)
         vendor = resp.get_vendor()   # Vendor.HUAWEI
         output = resp.result         # Sortie CLI brute
@@ -78,7 +85,7 @@ class CLIClient:
 
     def __init__(
         self,
-        base_url:        str = "http://localhost:7860",
+        base_url:        str = "http://localhost:7861",
         token:           str = "",
         timeout:         float = 30.0,
         max_retries:     int   = 2,
@@ -167,6 +174,10 @@ class CLIClient:
                 )
 
             except httpx.TimeoutException:
+                log.warning(
+                    "CLI timeout on %s (attempt %d/%d)",
+                    device_name, attempt, self._max_retries,
+                )
                 if attempt < self._max_retries:
                     time.sleep(self._retry_delay)
                     continue
@@ -175,6 +186,10 @@ class CLIClient:
                     f"Timeout after {self._timeout}s (attempt {attempt})",
                 )
             except httpx.RequestError as e:
+                log.warning(
+                    "CLI request error on %s: %s (attempt %d/%d)",
+                    device_name, e, attempt, self._max_retries,
+                )
                 if attempt < self._max_retries:
                     time.sleep(self._retry_delay)
                     continue
@@ -182,6 +197,10 @@ class CLIClient:
                     device_name, command, question_number, str(e),
                 )
             except Exception as e:
+                log.error(
+                    "CLI unexpected error on %s: %s",
+                    device_name, e,
+                )
                 return CLIResponse.error(
                     device_name, command, question_number,
                     f"Unexpected error: {e}",

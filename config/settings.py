@@ -32,7 +32,7 @@ class Settings(BaseSettings):
 
     # ── Server télécom (server.py) ──
     server_url: str = Field(
-        default="http://localhost:7860",
+        default="http://localhost:7861",
         description="URL du Agent Tool Server (server.py)",
     )
     server_timeout: float = Field(
@@ -49,15 +49,15 @@ class Settings(BaseSettings):
     )
 
     llm_base_url: str = Field(
-        default="http://localhost:8000/v1",
+        default="https://ldbxpqcdcjzxl2-8000.proxy.runpod.net/v1",
         description="URL de l'API LLM compatible OpenAI (vLLM local)",
     )
     llm_model: str = Field(
-        default="qwen/qwen3.5-35b-a3b",
+        default="Qwen/Qwen3.5-35B-A3B-GPTQ-Int4",
         description="Nom du modèle — doit rester Qwen3.5-35B-A3B",
     )
     llm_max_tokens: int = Field(
-        default=2048,
+        default=4096,
         description="Tokens max pour la réponse LLM",
     )
     llm_temperature: float = Field(
@@ -89,10 +89,10 @@ class Settings(BaseSettings):
         description="Seuil : confiance >= seuil → mode LLM GUIDED, sinon mode FULL",
     )
 
-    #  Données 
+    #  Donnees 
     data_dir: Path = Field(
-        default=ROOT_DIR / "data" / "Phase_1",
-        description="Répertoire des données de la phase courante",
+        default=ROOT_DIR / "data" / "phase_1",
+        description="Repertoire des donnees de la phase courante",
     )
     data_split: str = Field(
         default="test",
@@ -100,14 +100,10 @@ class Settings(BaseSettings):
     )
     results_dir: Path = Field(
         default=ROOT_DIR / "results",
-        description="Répertoire de sortie pour result.csv et traces",
-    )
-    fault_rules_path: Path = Field(
-        default=ROOT_DIR / "config" / "fault_rules.yaml",
-        description="Chemin vers le fichier de règles KPI YAML",
+        description="Repertoire de sortie pour result.csv et traces",
     )
 
-    #  Logging 
+    #  Logging
     log_level: str = Field(
         default="INFO",
         description="Niveau de log : DEBUG | INFO | WARNING | ERROR",
