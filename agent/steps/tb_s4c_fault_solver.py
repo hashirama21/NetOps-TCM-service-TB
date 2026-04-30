@@ -64,6 +64,10 @@ class FaultSolver:
             Chaîne multiline au format Track B :
             "node;destination-or-port;fault-reason"
         """
+        # Pas de données collectées → impossible d'analyser
+        if not state.known_devices():
+            return ""
+
         result = FaultDetectionResult()
 
         self._run_deterministic_checks(graph, state, parsed, result)
@@ -73,12 +77,20 @@ class FaultSolver:
             if self._llm:
                 llm_answer = self._run_llm(state, parsed)
                 if llm_answer:
-                    return llm_answer   # LLM a trouvé des pannes
+                    return self._limit_fault_lines(llm_answer)
 
         if result.has_findings():
-            return result.format_all()
+            return self._limit_fault_lines(result.format_all())
 
         return ""
+
+    @staticmethod
+    def _limit_fault_lines(answer: str, max_lines: int = 20) -> str:
+        """Limite le nombre de lignes de panne pour éviter les réponses trop longues."""
+        lines = [l for l in answer.strip().split('\n') if l.strip()]
+        if len(lines) <= max_lines:
+            return answer
+        return '\n'.join(lines[:max_lines])
 
     def _run_deterministic_checks(
         self,
