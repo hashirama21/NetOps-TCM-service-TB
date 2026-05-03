@@ -448,4 +448,4 @@ if __name__ == '__main__':
 
     # Use gunicorn to start in production (via Dockerfile CMD or CLI)
     # Can still be started directly with python agent_tool_server.py in development
-    app.run(host='0.0.0.0', port=7860, debug=True)
+    app.run(host='0.0.0.0', port=7861, debug=True)

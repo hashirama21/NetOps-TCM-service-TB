@@ -152,6 +152,8 @@ class NetworkGraph:
         self._routes:  dict[str, list[RouteEntry]] = defaultdict(list)
         # ARP : device → {ip: mac_or_port}
         self._arp:     dict[str, dict[str, str]] = defaultdict(dict)
+        # Index IP → (device_name, interface_name) pour lookups O(1)
+        self._ip_index: dict[str, tuple[str, str]] = {}
 
     #  Construction 
 
@@ -183,6 +185,11 @@ class NetworkGraph:
         self.get_or_create_node(local_device)
         self.get_or_create_node(remote_device)
         return link
+
+    def register_interface_ip(self, device: str, iface: Interface) -> None:
+        """Met à jour l'index IP quand une interface reçoit une adresse."""
+        if iface.ip_address:
+            self._ip_index[iface.ip_address] = (device, iface.name)
 
     def add_route(self, device: str, route: RouteEntry) -> None:
         self._routes[device].append(route)
@@ -259,13 +266,10 @@ class NetworkGraph:
         Retourne le device voisin qui possede une interface avec cette IP.
         Utilise pour transformer next_hop IP -> nom de device.
         """
-        # 1. Cherche exact match sur toutes les interfaces
-        for node in self._nodes.values():
-            if node.name == device:
-                continue
-            for iface in node.interfaces.values():
-                if iface.ip_address == ip:
-                    return node.name
+        # 1. Lookup O(1) dans l'index IP
+        entry = self._ip_index.get(ip)
+        if entry and entry[0] != device:
+            return entry[0]
 
         # 2. Trouve l'interface locale dont le subnet contient cette IP
         #    puis retourne le voisin LLDP sur cette interface
@@ -288,7 +292,6 @@ class NetworkGraph:
                 for link in self._links:
                     if link.involves(device):
                         local_port = link.src_port if link.src_device == device else link.dst_port
-                        remote_port = link.dst_port if link.src_device == device else link.src_port
                         neighbor = link.dst_device if link.src_device == device else link.src_device
                         if matching_port == local_port or local_port.endswith(matching_port) or matching_port.endswith(local_port):
                             return neighbor
@@ -301,8 +304,7 @@ class NetworkGraph:
                 for link in self._links:
                     if link.involves(device) and link.involves(neighbor):
                         local_port = link.src_port if link.src_device == device else link.dst_port
-                        remote_port = link.dst_port if link.src_device == device else link.src_port
-                        if arp_port == local_port or arp_port in remote_port or remote_port in arp_port:
+                        if arp_port == local_port or arp_port in local_port or local_port in arp_port:
                             return neighbor
         return None
 

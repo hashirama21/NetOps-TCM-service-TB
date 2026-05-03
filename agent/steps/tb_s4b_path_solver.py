@@ -20,6 +20,8 @@ Contraintes supportées :
 
 from __future__ import annotations
 
+import ipaddress
+
 from agent.steps.tb_s1_parser import ParsedQuestion
 from knowledge.network_graph import NetworkGraph
 
@@ -72,29 +74,11 @@ class PathSolver:
 
         # Strategie C : chemin partiel depuis ce qu'on a
         if dest_ip:
-            # Trouver le device qui possede l'IP destination
-            for node_name in graph.all_nodes():
-                node = graph.get_node(node_name)
-                if node:
-                    for iface in node.interfaces.values():
-                        if iface.ip_address == dest_ip:
-                            path = graph.bfs_path(source, node_name)
-                            if path:
-                                return graph.format_path(path)
-                    # Verifier si l'IP est dans un subnet directement connecte
-                    for iface in node.interfaces.values():
-                        if iface.ip_address and iface.prefix_len:
-                            try:
-                                import ipaddress
-                                net = ipaddress.ip_network(
-                                    f"{iface.ip_address}/{iface.prefix_len}", strict=False
-                                )
-                                if ipaddress.ip_address(dest_ip) in net:
-                                    path = graph.bfs_path(source, node_name)
-                                    if path:
-                                        return graph.format_path(path)
-                            except ValueError:
-                                continue
+            dest_device = self._find_device_for_ip(graph, dest_ip)
+            if dest_device:
+                path = graph.bfs_path(source, dest_device)
+                if path:
+                    return graph.format_path(path)
 
         return ""
 
@@ -106,10 +90,7 @@ class PathSolver:
     ) -> str:
         """
         Resoudre PATH quand le device source est bloque.
-        Strategie :
-        1. Trouver un anchor (device accessible) qui a des routes vers la zone cible
-        2. Reconstruire le path source -> anchor -> target en utilisant
-           les routing tables de l'anchor et les patterns topologiques connus
+        Utilise les anchors (Center/Spine) et le BFS pour reconstruire le chemin.
         """
         target = parsed.target_device
         if not target:
@@ -119,37 +100,34 @@ class PathSolver:
         anchors = [n for n in graph.all_nodes() if "Center" in n or "Spine" in n]
 
         for anchor in anchors:
-            node = graph.get_node(anchor)
-            if not node:
+            if not graph.get_node(anchor):
                 continue
 
-            # Verifier si l'anchor a une route vers la zone du target
+            # Trouver le voisin de l'anchor dans la zone du target
             target_zone = self._get_device_zone(target)
-            anchor_routes = graph._routes.get(anchor, [])
+            target_neighbor = self._find_neighbor_in_zone(graph, anchor, target_zone)
 
-            # Chercher une route qui pointe vers la zone du target
-            target_route = None
-            for route in anchor_routes:
-                if route.interface and self._route_points_to_zone(route.destination, target_zone):
-                    target_route = (route.destination, route.interface)
-                    break
+            if not target_neighbor:
+                continue
 
-            if target_route:
-                # Trouver le voisin dans la direction du target
-                target_neighbor = self._find_neighbor_via_interface(graph, anchor, target_route[1])
-                if not target_neighbor:
-                    continue
+            # Trouver le voisin de l'anchor dans la zone de la source
+            source_zone = self._get_device_zone(source)
+            source_neighbor = self._find_neighbor_in_zone(graph, anchor, source_zone)
 
-                # Trouver le voisin dans la direction de la source
-                source_zone = self._get_device_zone(source)
-                source_neighbor = self._find_neighbor_in_zone(graph, anchor, source_zone)
-                if not source_neighbor:
-                    continue
+            if not source_neighbor:
+                continue
 
-                # Construire le path complet en utilisant les patterns topologiques
-                path = self._build_full_path(source, target, source_neighbor, target_neighbor, anchor)
+            # Construire le path complet en utilisant les patterns topologiques
+            path = self._build_full_path(source, target, source_neighbor, target_neighbor, anchor)
+            if path:
+                return graph.format_path(path)
+
+        # Dernier fallback : BFS direct si target est dans le graph
+        if target in graph.all_nodes():
+            for anchor in anchors:
+                path = graph.bfs_path(anchor, target)
                 if path:
-                    return graph.format_path(path)
+                    return graph.format_path([source] + path)
 
         return ""
 
@@ -168,16 +146,7 @@ class PathSolver:
         source_zone = self._get_device_zone(source)
         target_zone = self._get_device_zone(target)
 
-        # Extraire le type et numero des devices
-        source_type = self._get_device_type(source)
-        target_type = self._get_device_type(target)
-        source_num = self._get_device_number(source)
-        target_num = self._get_device_number(target)
-
-        # Construire le segment source -> source_neighbor
         src_segment = self._build_zone_segment(source, source_neighbor, source_zone)
-
-        # Construire le segment target_neighbor -> target
         tgt_segment = self._build_zone_segment(target_neighbor, target, target_zone)
 
         if src_segment and tgt_segment:
@@ -194,35 +163,31 @@ class PathSolver:
 
         # Pattern: Node -> Axis -> Portal
         if src_type == "Node" and dst_type == "Portal":
-            # Determiner le Axis approprie
-            axis_num = src_num  # Meme numero par defaut
-            axis_device = f"{zone}-Axis-{axis_num:02d}"
+            axis_device = f"{zone}-Axis-{src_num:02d}"
             return [src, axis_device, dst]
 
         # Pattern: Portal -> Axis -> Node
         if src_type == "Portal" and dst_type == "Node":
-            axis_num = dst_num
-            axis_device = f"{zone}-Axis-{axis_num:02d}"
+            axis_device = f"{zone}-Axis-{dst_num:02d}"
             return [src, axis_device, dst]
 
         # Pattern direct
         return [src, dst] if src != dst else [src]
 
-    def _get_device_zone(self, device: str) -> str:
+    @staticmethod
+    def _get_device_zone(device: str) -> str:
         """Extrait la zone d'un device (Beta, Delta, Gamma, etc.)."""
         parts = device.split("-")
-        if parts:
-            return parts[0]  # "Beta", "Delta", "Gamma", etc.
-        return ""
+        return parts[0] if parts else ""
 
-    def _get_device_type(self, device: str) -> str:
+    @staticmethod
+    def _get_device_type(device: str) -> str:
         """Extrait le type d'un device (Node, Axis, Portal, Center, etc.)."""
         parts = device.split("-")
-        if len(parts) >= 2:
-            return parts[1]  # "Node", "Axis", "Portal", "Center"
-        return ""
+        return parts[1] if len(parts) >= 2 else ""
 
-    def _get_device_number(self, device: str) -> int:
+    @staticmethod
+    def _get_device_number(device: str) -> int:
         """Extrait le numero d'un device."""
         parts = device.split("-")
         if len(parts) >= 3:
@@ -232,77 +197,11 @@ class PathSolver:
                 pass
         return 1
 
-    def _extract_anchor_routes(self, node) -> dict:
-        """
-        Extrait les routes du noeud anchor.
-        Retourne {prefix: interface} pour les routes statiques.
-        """
-        routes = {}
-        for route in node.routes:
-            if route.protocol == "Static" and route.next_hop:
-                routes[route.destination] = route.interface
-        return routes
-
-    def _route_points_to_zone(self, prefix: str, zone: str) -> bool:
-        """Verifie si une route pointe vers une zone donnee."""
-        # Mapping approximatif des plages IP par zone
-        zone_prefixes = {
-            "Beta": ["192.168.65.", "192.168.66."],
-            "Delta": ["192.168.72.", "192.168.73."],
-            "Gamma": ["192.168.70.", "192.168.71."],
-        }
-        prefixes = zone_prefixes.get(zone, [])
-        return any(prefix.startswith(p) for p in prefixes)
-
-    def _reconstruct_path_via_anchor(
-        self,
-        graph:       NetworkGraph,
-        source:      str,
-        target:      str,
-        anchor:      str,
-        target_route: tuple,
-    ) -> list[str] | None:
-        """
-        Reconstruit le path source -> anchor -> target.
-        Utilise les LLDP de l'anchor pour trouver les voisins intermediaires.
-        """
-        # Trouver le voisin de l'anchor dans la direction du target via l'interface de la route
-        target_iface = target_route[1]
-        neighbor = self._find_neighbor_via_interface(graph, anchor, target_iface)
-
-        if not neighbor:
-            return None
-
-        # Construire le path : source -> ... -> anchor -> neighbor -> ... -> target
-        # Segment anchor->target
-        path_to_target = self._build_zone_path(neighbor, target)
-
-        if path_to_target:
-            # Verifier si anchor est dans path_to_target
-            if anchor in path_to_target:
-                idx = path_to_target.index(anchor)
-                path_to_target = path_to_target[idx:]
-
-            # Segment source->anchor
-            source_zone = self._get_device_zone(source)
-            # Trouver le voisin de l'anchor dans la zone source
-            source_neighbor = self._find_neighbor_in_zone(graph, anchor, source_zone)
-
-            if source_neighbor:
-                path_from_source = self._build_zone_path(source, source_neighbor)
-                if path_from_source:
-                    return path_from_source + path_to_target[1:]
-
-            # Fallback : source -> anchor -> path_to_target
-            return [source, anchor] + path_to_target
-
-        return None
-
+    @staticmethod
     def _find_neighbor_via_interface(
-        self, graph: NetworkGraph, anchor: str, interface: str
+        graph: NetworkGraph, anchor: str, interface: str,
     ) -> str | None:
         """Trouve le voisin connecte a l'interface donnee de l'anchor."""
-        # Chercher dans les liens du graph
         for link in graph.all_links():
             if link.src_device == anchor and interface in link.src_port:
                 return link.dst_device
@@ -310,34 +209,36 @@ class PathSolver:
                 return link.src_device
         return None
 
+    @staticmethod
     def _find_neighbor_in_zone(
-        self, graph: NetworkGraph, anchor: str, zone: str
+        graph: NetworkGraph, anchor: str, zone: str,
     ) -> str | None:
         """Trouve un voisin de l'anchor dans la zone donnee."""
         for neighbor in graph.neighbors(anchor):
-            if self._get_device_zone(neighbor) == zone:
+            if neighbor.split("-")[0] == zone:
                 return neighbor
         return None
 
-    def _build_zone_path(self, src: str, dst: str) -> list[str]:
-        """
-        Construit un chemin entre deux devices d'une zone en utilisant
-        les patterns topologiques connus.
-        """
-        src_zone = self._get_device_zone(src)
-        dst_zone = self._get_device_zone(dst)
-
-        if src_zone == dst_zone:
-            # Meme zone : patterns connus
-            patterns = {
-                ("Beta", "Node", "Axis"): ["{src}", "{src_zone}-Axis-{src_num}"],
-                ("Beta", "Axis", "Portal"): ["{src}", "{src_zone}-Portal-{src_num}"],
-            }
-            # Simplification : retourner [src, dst] si on ne peut pas determiner
-            return [src, dst] if src != dst else [src]
-
-        # Zones differentes : passer par le core
-        return [src, dst] if src != dst else [src]
+    @staticmethod
+    def _find_device_for_ip(graph: NetworkGraph, ip: str) -> str | None:
+        """Trouve le device qui possede une IP (exact ou subnet match)."""
+        for node_name in graph.all_nodes():
+            node = graph.get_node(node_name)
+            if not node:
+                continue
+            for iface in node.interfaces.values():
+                if iface.ip_address == ip:
+                    return node_name
+                if iface.ip_address and iface.prefix_len:
+                    try:
+                        net = ipaddress.ip_network(
+                            f"{iface.ip_address}/{iface.prefix_len}", strict=False
+                        )
+                        if ipaddress.ip_address(ip) in net:
+                            return node_name
+                    except ValueError:
+                        continue
+        return None
 
     @staticmethod
     def _satisfies_via(path: list[str], via: list[str]) -> bool:
@@ -357,17 +258,7 @@ class PathSolver:
             return None
 
         # Trouver le device cible depuis l'IP de destination
-        dest_device = None
-        if dest_ip:
-            for node_name in graph.all_nodes():
-                node = graph.get_node(node_name)
-                if node:
-                    for iface in node.interfaces.values():
-                        if iface.ip_address == dest_ip:
-                            dest_device = node_name
-                            break
-                if dest_device:
-                    break
+        dest_device = PathSolver._find_device_for_ip(graph, dest_ip) if dest_ip else None
 
         # Construire un chemin segmente : source -> via[0] -> via[1] -> ... -> dest
         waypoints = [source] + list(via)

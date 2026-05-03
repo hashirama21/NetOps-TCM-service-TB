@@ -28,14 +28,12 @@ Principes :
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass, field
 
 from agent.steps.tb_s1_parser import ParsedQuestion, TaskType
-from knowledge.ip_commands import (
-    CLIAction, Vendor, get_command,
-    get_topology_commands, get_routing_commands, get_fault_commands,
-)
+from knowledge.ip_commands import CLIAction, Vendor, get_command
 from tools.cli_cache import CLICache
 from tools.cli_client import CLIClient, CLIResponse
 from utils.logger import get_logger
@@ -179,12 +177,10 @@ class DataCollector:
         if state.calls_made >= self._max_calls:
             return
 
-        # Collecter LLDP sur les voisins decouverts
-        for neighbor in candidates[:5]:  # Limiter a 5 voisins pour economiser le budget
-            if state.calls_made >= self._max_calls:
-                break
-            self._execute_and_store(neighbor, CLIAction.LLDP_NEIGHBORS, q_num, state)
-
+        # Phase B : LLDP + interface brief + interface desc sur les voisins decouverts
+        # Interface desc necessaire quand LLDP du seed est bloque (403) —
+        # les descriptions des voisins pointent vers le seed ("To-Janus-Prime-01-GE1/0/4")
+        seed_lldp_blocked = not state.get_output(seed, lldp_cmd)
         for candidate in candidates:
             if state.calls_made >= self._max_calls:
                 break
@@ -192,6 +188,8 @@ class DataCollector:
                 continue
             self._execute_and_store(candidate, CLIAction.LLDP_NEIGHBORS, q_num, state)
             self._execute_and_store(candidate, CLIAction.INTERFACE_BRIEF, q_num, state)
+            if seed_lldp_blocked and state.calls_made < self._max_calls:
+                self._execute_and_store(candidate, CLIAction.INTERFACE_DESC, q_num, state)
 
 
     def _collect_path(
@@ -251,22 +249,18 @@ class DataCollector:
                         parsed.target_device, CLIAction.IP_INTERFACE_BRIEF, q_num, state
                     )
 
-            # Si source reachable, suivre la chaine de next-hops
+            # Si source reachable, construire le graphe et suivre les next-hops
             if source_reachable:
                 from agent.steps.tb_s3_state_builder import NetworkStateBuilder
-                builder = NetworkStateBuilder()
-                parsed_tmp = ParsedQuestion(
-                    scenario_id="", question_text="", task_type=TaskType.PATH,
+                graph = NetworkStateBuilder().run(
+                    state,
+                    ParsedQuestion(scenario_id="", question_text="", task_type=TaskType.PATH),
                 )
-                graph = builder.run(state, parsed_tmp)
                 target_node = graph.get_node(parsed.target_device)
                 if target_node:
-                    # Chercher l'IP de la premiere interface UP non-loopback
                     for iface in target_node.interfaces.values():
                         if iface.ip_address and iface.prefix_len and 'Loop' not in iface.name and 'NULL' not in iface.name:
-                            target_ip = iface.ip_address
-                            # Suivre la chaine de next-hops depuis source vers cette IP
-                            self._follow_path_chain(source, target_ip, q_num, state)
+                            self._follow_path_chain(source, iface.ip_address, q_num, state)
                             break
 
         # Phase C : devices intermediaires requis (contraintes "via")
@@ -292,10 +286,11 @@ class DataCollector:
         2. Collecter routing table + LLDP depuis ces anchors
         3. Essayer de collecter le target device
         """
-        # Liste d'anchors potentiels a essayer
+        # Decouvrir dynamiquement des anchors depuis la vendor_map
+        # (devices de type "Center" ou "Spine" sont typiquement dans le core)
         potential_anchors = [
-            "Alpha-Center-01", "Alpha-Center-02",
-            "Test-Zone1-Spine01", "Test-Zone1-Spine02",
+            d for d in self._vendor_map
+            if "Center" in d or "Spine" in d
         ]
 
         accessible_anchors: list[str] = []
@@ -339,33 +334,31 @@ class DataCollector:
         """
         Suit iterativement la chaine de next-hops en construisant un graphe partiel,
         decouvrant les nouveaux devices et collectant uniquement leurs donnees essentielles.
-        Optimisation : LLDP uniquement sur le device courant (pas sur le next-hop).
+        Le graphe est reconstruit une seule fois apres chaque collecte de nouveau device.
         """
         from agent.steps.tb_s3_state_builder import NetworkStateBuilder
 
         visited: set[str] = set()
         current = source
+        parsed_tmp = ParsedQuestion(
+            scenario_id="", question_text="", task_type=TaskType.PATH,
+        )
+
+        # Construction initiale du graphe
+        graph = NetworkStateBuilder().run(state, parsed_tmp)
 
         for _ in range(15):  # max 15 hops
-            if state.calls_made >= self._max_calls - 1:  # reserve 1 call margin
+            if state.calls_made >= self._max_calls - 1:
                 break
-
-            builder = NetworkStateBuilder()
-            parsed_tmp = ParsedQuestion(
-                scenario_id="", question_text="", task_type=TaskType.PATH,
-            )
-            graph = builder.run(state, parsed_tmp)
 
             next_hop_ip = graph.get_next_hop(current, dest_ip)
             if not next_hop_ip:
-                # Pas de route explicite — verifier si c'est une route directe
-                # (le subnet contient l'IP destination)
+                # Verifier si c'est une route directe (subnet contient dest_ip)
                 node = graph.get_node(current)
                 if node:
                     for iface in node.interfaces.values():
                         if iface.ip_address and iface.prefix_len:
                             try:
-                                import ipaddress
                                 net = ipaddress.ip_network(
                                     f"{iface.ip_address}/{iface.prefix_len}", strict=False
                                 )
@@ -381,25 +374,27 @@ class DataCollector:
 
             visited.add(next_device)
 
-            # Collecter uniquement routing + ip interface brief du next-hop
-            # (LLDP deja collecte sur le device courant via iteration precedente)
+            # Collecter routing + ip interface brief du next-hop
             self._execute_and_store(next_device, CLIAction.IP_ROUTING_TABLE, q_num, state)
             if state.calls_made >= self._max_calls - 1:
                 break
             self._execute_and_store(next_device, CLIAction.IP_INTERFACE_BRIEF, q_num, state)
 
+            # Reconstruire le graphe avec les nouvelles donnees
+            graph = NetworkStateBuilder().run(state, parsed_tmp)
+
             # Verifier si la destination est sur ce device
-            builder2 = NetworkStateBuilder()
-            graph2 = builder2.run(state, parsed_tmp)
-            node = graph2.get_node(next_device)
+            node = graph.get_node(next_device)
             if node:
                 for iface in node.interfaces.values():
                     if iface.ip_address == dest_ip:
                         return  # Destination atteinte
 
-            # Collecter LLDP sur le next-hop pour decouvrir SES voisins (pour le prochain hop)
+            # LLDP pour decouvrir les voisins du prochain hop
             if state.calls_made < self._max_calls - 2:
                 self._execute_and_store(next_device, CLIAction.LLDP_NEIGHBORS, q_num, state)
+                # Reconstruire apres LLDP seulement si on continue
+                graph = NetworkStateBuilder().run(state, parsed_tmp)
 
             current = next_device
 
@@ -648,19 +643,11 @@ class DataCollector:
         if not direct_routes:
             return
 
-        # Maintenant, essayer de trouver quels devices ont ces IPs
-        # Tester les devices candidats d'abord
+        # Utiliser la vendor_map pour decouvrir dynamiquement les devices potentiels
+        # (en priorite les candidats, puis les autres devices connus)
         potential_devices = list(candidates) + [
-            "Atlas-Prime-02", "Janus-Prime-01", "Janus-Prime-02",
-            "Demeter-Prime-01", "Demeter-Prime-02", "Aegis-Prime-01", "Aegis-Prime-02",
-            "Hermes-Prime-01", "Hermes-Prime-02",
-            "Beta-Portal-01", "Beta-Portal-02", "Beta-Axis-01", "Beta-Axis-02",
-            "Gamma-Portal-01", "Gamma-Portal-02", "Gamma-Axis-01", "Gamma-Axis-02",
-            "Delta-Portal-01", "Delta-Portal-02", "Delta-Axis-01", "Delta-Axis-02",
-            # Node devices pour les topologies PJGFA
-            "Atlas-Node-01", "Atlas-Node-02", "Janus-Node-01", "Janus-Node-02",
-            "Demeter-Node-01", "Demeter-Node-02", "Hermes-Node-01", "Hermes-Node-02",
-            "Aegis-Node-01", "Eon-Node-01", "Gaia-Node-01",
+            d for d in self._vendor_map
+            if d not in candidates and d != seed
         ]
 
         ip_to_device = {}

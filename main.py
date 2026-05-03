@@ -31,7 +31,6 @@ from config.settings import settings, ROOT_DIR
 from agent.pipeline_trackb import TrackBPipeline
 from utils.csv_writer import CsvWriter
 from utils.logger import get_logger
-from utils.timer import QuestionTimer
 
 logger = get_logger(__name__)
 
@@ -149,32 +148,29 @@ def main() -> int:
     if args.track in ('B', 'both'):
         tb_pipeline = TrackBPipeline(
             server_url=settings.server_url,
+            server_token=settings.api_key,
             llm_base_url=settings.llm_base_url,
             llm_model=settings.llm_model,
+            llm_max_tokens=settings.llm_max_tokens,
+            llm_temperature=settings.llm_temperature,
         )
         try:
-            with QuestionTimer(
-                budget=settings.question_budget_seconds,
-                on_budget_exceeded=lambda t: logger.warning(
-                    "budget exceeded", extra={"elapsed_s": round(t, 1)}
-                ),
-            ) as timer:
-                tb_results = tb_pipeline.run_all(
-                    trackb_test, max_samples=args.max_samples
-                )
-                trackb_answers = {
-                    r["scenario_id"]: r["answer"] for r in tb_results
-                }
-                elapsed_times = [
-                    r.get("elapsed_s", 0) for r in tb_results
-                ]
-                logger.info(
-                    "track_b done",
-                    extra={
-                        "answered": len(trackb_answers),
-                        "total_elapsed_s": round(timer.elapsed(), 1),
-                    },
-                )
+            tb_results = tb_pipeline.run_all(
+                trackb_test, max_samples=args.max_samples
+            )
+            trackb_answers = {
+                r["scenario_id"]: r["answer"] for r in tb_results
+            }
+            elapsed_times = [
+                r.get("elapsed_s", 0) for r in tb_results
+            ]
+            logger.info(
+                "track_b done",
+                extra={
+                    "answered": len(trackb_answers),
+                    "total_s": round(sum(elapsed_times), 1),
+                },
+            )
         except KeyboardInterrupt:
             logger.warning("interruption clavier — ecriture partielle du CSV")
         except Exception as exc:

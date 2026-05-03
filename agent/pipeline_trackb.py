@@ -53,8 +53,9 @@ class TrackBPipeline:
         server_url:   str = "http://localhost:7860",
         server_token: str = "",
         llm_base_url: str = "https://ldbxpqcdcjzxl2-8000.proxy.runpod.net/v1",
-
         llm_model:    str = "Qwen/Qwen3.5-35B-A3B-GPTQ-Int4",
+        llm_max_tokens: int = 4096,
+        llm_temperature: float = 0.1,
         max_calls_per_question: int = 30,
         llm_reasoner=None,
     ):
@@ -71,6 +72,8 @@ class TrackBPipeline:
                 base_url=llm_base_url,
                 api_key="dummy",
                 model=llm_model,
+                max_tokens=llm_max_tokens,
+                temperature=llm_temperature,
             )
             llm_reasoner = _reasoner_b.as_callable()
 
@@ -161,6 +164,17 @@ class TrackBPipeline:
         raw_answer = self._dispatch_solver(graph, state, parsed)
 
         final = self._validator.run(raw_answer, parsed)
+
+        logger.info(
+            "question solved",
+            extra={
+                "scenario_id": parsed.scenario_id,
+                "task_type": parsed.task_type.value,
+                "cli_calls": state.calls_made,
+                "devices_collected": len(state.known_devices()),
+                "answer_len": len(final),
+            },
+        )
 
         return final
 

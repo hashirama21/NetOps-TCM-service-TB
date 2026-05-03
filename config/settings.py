@@ -32,7 +32,7 @@ class Settings(BaseSettings):
 
     # ── Server télécom (server.py) ──
     server_url: str = Field(
-        default="http://localhost:7860",
+        default="http://localhost:7861",
         description="URL du Agent Tool Server (server.py)",
     )
     server_timeout: float = Field(
@@ -49,8 +49,8 @@ class Settings(BaseSettings):
     )
 
     llm_base_url: str = Field(
-        default="https://ldbxpqcdcjzxl2-8000.proxy.runpod.net/v1",
-        description="URL de l'API LLM compatible OpenAI (vLLM local)",
+        default="https://o94tp4ncqvr1ra-8000.proxy.runpod.net/v1/",
+        description="URL de l'API LLM compatible OpenAI (RunPod instance)",
     )
     llm_model: str = Field(
         default="Qwen/Qwen3.5-35B-A3B-GPTQ-Int4",

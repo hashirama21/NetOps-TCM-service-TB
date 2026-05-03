@@ -87,9 +87,9 @@ class NetworkStateBuilder:
                 elif "ospf peer" in cmd_lower or "ospf neighbor" in cmd_lower:
                     self._parse_ospf_neighbors(graph, device, output)
 
-        # Fallback: creer des liens a partir du routing table + IP interface brief
-        # quand LLDP n'est pas disponible
-        self._infer_links_from_routing(graph, state)
+        # Fallback: creer des liens seulement si LLDP n'a pas produit assez de liens
+        if not graph.all_links():
+            self._infer_links_from_routing(graph, state)
 
         return graph
 
@@ -228,6 +228,8 @@ class NetworkStateBuilder:
                 continue
 
             local_port = parts[0]
+            # Strip speed suffix: GE1/0/2(10G) → GE1/0/2
+            local_port = re.sub(r'\(\w+\)$', '', local_port)
             if '/' not in local_port and 'Loop' not in local_port and 'MEth' not in local_port and 'NULL' not in local_port:
                 continue
 
@@ -246,13 +248,21 @@ class NetworkStateBuilder:
                 graph.add_link_from_lldp(device, local_port, remote_device, remote_port)
                 continue
 
-            # Format 2 : To-RemoteDevice-RemotePort (tirets)
-            # Le port commence par une lettre majuscule suivie de chiffres et /
-            desc_match2 = re.search(r'To-([A-Za-z][\w-]+?)-(GE\d+/\d+/\d+|GE\d+/\d+|FE\d+/\d+/\d+|FE\d+/\d+|Eth-Trunk\d+|XGE\d+/\d+/\d+|XGE\d+/\d+)', description)
+            # Format 2 : To-RemoteDevice-RemotePort (tirets ou espace apres "to")
+            # Handles: "To-Janus-Prime-02-GE1/0/4" and "to Janus-Prime-01-GE1/0/5"
+            desc_match2 = re.search(r'[Tt]o[-\s](.+?)-((?:GE|FE|XGE|10GE|Eth-Trunk)\d[\d/]*)$', description)
             if desc_match2:
                 remote_device = desc_match2.group(1)
                 remote_port = desc_match2.group(2)
                 graph.add_link_from_lldp(device, local_port, remote_device, remote_port)
+                continue
+
+            # Format 3 : To-DeviceName (sans port distant)
+            # e.g. "To-PX1", "To-PSS" — crée le lien avec port distant inconnu
+            desc_match3 = re.search(r'[Tt]o[-\s]([A-Z][a-zA-Z0-9]+(?:-[A-Za-z0-9]+)*)\s*$', description)
+            if desc_match3:
+                remote_device = desc_match3.group(1)
+                graph.add_link_from_lldp(device, local_port, remote_device, local_port)
 
     def _parse_interface_brief(
         self,
@@ -376,12 +386,15 @@ class NetworkStateBuilder:
                 existing.ip_address = ip_address
                 existing.prefix_len = prefix_len
             else:
-                node.add_interface(Interface(
+                existing = Interface(
                     name=iface_name,
                     ip_address=ip_address,
                     prefix_len=prefix_len,
                     state=InterfaceState.UNKNOWN,
-                ))
+                )
+                node.add_interface(existing)
+            # Mettre a jour l'index IP du graphe
+            graph.register_interface_ip(device, existing)
     
 
     def _parse_routing_table(

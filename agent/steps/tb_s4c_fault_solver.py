@@ -72,12 +72,12 @@ class FaultSolver:
 
         self._run_deterministic_checks(graph, state, parsed, result)
 
-        #  Niveau 2 : LLM si insuffisant
-        if not result.has_findings() or result.needs_llm:
-            if self._llm:
-                llm_answer = self._run_llm(state, parsed)
-                if llm_answer:
-                    return self._limit_fault_lines(llm_answer)
+        # Toujours appeler le LLM pour FAULT (analyse complète)
+        if self._llm:
+            log.info("Calling LLM for fault analysis (deterministic findings: %s)", result.has_findings())
+            llm_answer = self._run_llm(state, parsed)
+            if llm_answer:
+                return self._limit_fault_lines(llm_answer)
 
         if result.has_findings():
             return self._limit_fault_lines(result.format_all())
@@ -176,8 +176,8 @@ class FaultSolver:
             vendor = state.vendors.get(device, "unknown")
             sections.append(f"=== {device} ({vendor}) ===")
             for cmd, output in outputs.items():
-                # Tronquer les outputs très longs
-                truncated = output[:800] if len(output) > 800 else output
+                # Tronquer les outputs très longs (garder assez pour routing tables completes)
+                truncated = output[:2000] if len(output) > 2000 else output
                 sections.append(f"--- {cmd} ---\n{truncated}")
         return "\n\n".join(sections)
 
@@ -191,11 +191,11 @@ class FaultSolver:
         """
         import re
         # Pattern: device-name;something;fault-reason
-        # Device names: Xxx-Yyy-Zzz-NN (capitalized, with hyphens and numbers)
+        # Device names: multi-segment with hyphens (e.g. Hermes-Prime-01, PX1, PSS)
         fault_pattern = re.compile(
-            r'([A-Z][a-zA-Z]+-[A-Za-z]+-\d+);'  # device name
-            r'([^;]+);'                            # port or destination
-            r'([^;\n]+)'                           # fault reason
+            r'([A-Z][a-zA-Z0-9]+(?:-[A-Za-z0-9]+)*);'  # device name (1+ segments)
+            r'([^;]+);'                                   # port or destination
+            r'([^;\n]+)'                                  # fault reason
         )
 
         faults = []
